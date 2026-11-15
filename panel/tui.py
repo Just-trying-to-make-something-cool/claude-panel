@@ -590,6 +590,9 @@ class Pult(App):
             n, last = len(own), max((i['brief']['last'] for i in own), default=0)
         if n:
             meta.append(f'{sessions_word(n)}, последняя {c._ago(last)}')
+        own_agents = c.folder_agents(r.path)
+        if own_agents:
+            meta.append('свои агенты: ' + esc(', '.join(own_agents)))
         self.query_one('#meta', Static).update('\n'.join(meta))
         self.query_one('#meta').display = bool(meta)
         guests = set(r.visitors)

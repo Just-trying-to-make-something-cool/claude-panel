@@ -698,6 +698,25 @@ def menu_items(row, rows):
     return items
 
 
+def folder_agents(path):
+    """Свои агенты папки: .claude/agents в ней и в родителях до корня git, не выше ~ (так их видит Claude Code).
+    Общие из ~/.claude/agents сюда не входят. Полная проверка: ~/.claude/tools/agents_map.py."""
+    names, cur = set(), os.path.abspath(path)
+    while cur != H and cur != os.path.dirname(cur):
+        for f in glob.glob(os.path.join(cur, '.claude', 'agents', '*.md')):
+            try:
+                with open(f, encoding='utf-8', errors='ignore') as fh:
+                    m = re.search(r'^name:\s*["\']?([^"\'\n]+?)["\']?\s*$', fh.read(1500), re.M)
+            except OSError:
+                continue
+            if m:
+                names.add(m.group(1))
+        if os.path.exists(os.path.join(cur, '.git')):
+            break
+        cur = os.path.dirname(cur)
+    return sorted(names)
+
+
 def preview(path):
     rows = {r.path: r for r in add_stats([r for r in discover() if r.path == path])}
     r = rows.get(path)
@@ -707,6 +726,9 @@ def preview(path):
     if r and r.where:
         print('где живёт:', r.where)
     print(f'сессий: {r.sessions if r else 0}' + (f', последняя {_ago(r.last)}' if r and r.last else ''))
+    own = folder_agents(path)
+    if own:
+        print('свои агенты:', ', '.join(own))
     for s in (r.live if r else []):
         print(f'  живая: {s.get("name")} [{"ждёт ответа" if s["blocked"] else s.get("state")}]')
     names = session_names(path)
