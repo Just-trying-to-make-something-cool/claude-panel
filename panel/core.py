@@ -162,7 +162,8 @@ def group_live(agents, blocked=()):
 def procs():
     """{pid: (ppid, команда)} всех процессов — по нему ищем окно zellij живой сессии."""
     try:
-        out = subprocess.run(['ps', '-axo', 'pid=,ppid=,command='], capture_output=True, text=True, timeout=5).stdout
+        # -ww: строка команды целиком при любой ширине (в канал macOS и так не режет, замер 30.11)
+        out = subprocess.run(['ps', '-axwwo', 'pid=,ppid=,command='], capture_output=True, text=True, timeout=5).stdout
     except Exception:
         return {}
     table = {}
