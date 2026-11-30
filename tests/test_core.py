@@ -228,12 +228,24 @@ class OpenSession(unittest.TestCase):
         import contextlib, io
         err = io.StringIO()
         env = {k: v for k, v in os.environ.items() if k != 'ZELLIJ'}
-        with mock.patch.dict(os.environ, dict(env, C_DRY='1'), clear=True), \
+        with mock.patch.dict(os.environ, dict(env, C_DRY='1'), clear=True), mock.patch.object(c, 'procs', return_value=PROCS), \
                 mock.patch.object(c, 'ZELLIJ', sys.executable), contextlib.redirect_stderr(err):
             c.launch(c.Row(tempfile.mkdtemp(), 2, 'p'), 'zj:autovoronka · prod')
         self.assertIn('zellij attach', err.getvalue())
         self.assertIn('autovoronka · prod', err.getvalue())
         self.assertNotIn('claude -', err.getvalue())
+
+    def test_launch_zj_closed_window_is_not_resurrected(self):
+        # окно закрылось после запуска панели: zellij attach воскресил бы его прежней командой — второй Claude
+        import contextlib, io
+        err = io.StringIO()
+        env = {k: v for k, v in os.environ.items() if k != 'ZELLIJ'}
+        with mock.patch.dict(os.environ, dict(env, C_DRY='1'), clear=True), mock.patch.object(c, 'procs', return_value=PROCS), \
+                mock.patch.object(c, 'ZELLIJ', sys.executable), contextlib.redirect_stderr(err):
+            c.launch(c.Row(tempfile.mkdtemp(), 2, 'p'), 'zj:kvant-lab 18')
+            c.launch(c.Row(tempfile.mkdtemp(), 2, 'p'), 'zj:чужое')      # сервер есть, но в другой папке сокетов
+        self.assertEqual(err.getvalue().count('уже закрыто'), 2)
+        self.assertNotIn('zellij attach', err.getvalue())
 
     def test_launch_zj_inside_zellij_only_hints(self):
         import contextlib, io

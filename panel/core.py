@@ -173,10 +173,18 @@ def procs():
     return table
 
 
+def _server(cmd):
+    """(сервер ли zellij, имя окна) по командной строке процесса. Имя '' — окно с другой папкой сокетов:
+    `zellij attach` с нашей папкой его не найдёт."""
+    m = re.search(r'zellij --server (/\S*)/([^/]+)$', cmd)
+    if not m:
+        return False, ''
+    return True, m.group(2) if (m.group(1) + '/').startswith(ZSOCK + '/') else ''
+
+
 def zellij_of(pid, table=None):
     """Имя окна zellij, в котором работает процесс pid, или ''. Claude в окне — потомок
-    `zellij --server <ZSOCK>/<версия>/<имя>`: так окна открывают пульт («+ Окно»), `cz` и сама панель.
-    Окна с другой папкой сокетов не считаем: `zellij attach` с нашей папкой их не найдёт."""
+    `zellij --server <ZSOCK>/<версия>/<имя>`: так окна открывают пульт («+ Окно»), `cz` и сама панель."""
     if not pid:
         return ''
     table = procs() if table is None else table
@@ -185,10 +193,17 @@ def zellij_of(pid, table=None):
         cur = table.get(cur, (0, ''))[0]
         if cur <= 1:
             return ''
-        m = re.search(r'zellij --server (/\S*)/([^/]+)$', table.get(cur, (0, ''))[1])
-        if m:
-            return m.group(2) if (m.group(1) + '/').startswith(ZSOCK + '/') else ''
+        found, name = _server(table.get(cur, (0, ''))[1])
+        if found:
+            return name
     return ''
+
+
+def window_alive(name, table=None):
+    """Работает ли сервер окна. Закрытое окно zellij хранит для воскрешения (EXITED в списке),
+    и `zellij attach` подняло бы его с прежней командой — то есть запустило бы второго Claude."""
+    table = procs() if table is None else table
+    return any(_server(cmd)[1] == name for _, cmd in table.values()) if name else False
 
 
 def open_action(sid, live, kind='session'):
@@ -808,13 +823,17 @@ def launch(row, action, name=''):
 
 def attach_window(name):
     """Подключиться к окну zellij, где эта сессия уже идёт. Окно чужое (его мог открыть пульт), поэтому
-    при выходе его не закрываем: Ctrl+G, Ctrl+O, d или закрытый Terminal — Claude работает дальше."""
+    при выходе его не закрываем: Ctrl+G, Ctrl+O, d или закрытый Terminal — Claude работает дальше.
+    Исключение — окно, открытое панелью в другом терминале: закрытие того терминала закрывает окно (in_zellij)."""
     if not os.access(ZELLIJ, os.X_OK):
         print(f'Эта сессия идёт в окне zellij «{name}», а zellij не найден в {ZELLIJ}.', file=sys.stderr)
         return
     if os.environ.get('ZELLIJ'):
         print(f'Эта сессия идёт в окне zellij «{name}», а вы уже внутри zellij. '
               f'Отсоединитесь (Ctrl+G, Ctrl+O, d) и наберите: cz "{name}"', file=sys.stderr)
+        return
+    if not window_alive(name):
+        print(f'Окно zellij «{name}» уже закрыто: сессия в нём завершилась. Запустите c заново.', file=sys.stderr)
         return
     print(f'{DIM}→ окно «{name}»: zellij attach. Выйти, не останавливая Claude: Ctrl+G, затем Ctrl+O, d{RST}',
           file=sys.stderr)
