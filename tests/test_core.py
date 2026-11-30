@@ -1,8 +1,22 @@
 """Тесты ядра: python3 -m unittest discover tests"""
 import os, sys, tempfile, unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from panel import core as c  # noqa: E402
+
+ZS = f'/tmp/zellij-{os.getuid()}/contract_version_1/'
+PROCS = {   # {pid: (ppid, команда)} как из ps: окна zellij, обычный терминал, zellij с чужой папкой сокетов
+    10: (1, '/Users/x/.local/bin/zellij --server ' + ZS + 'autovoronka · prod'),
+    11: (10, '/opt/homebrew/bin/claude --session-id 43db --settings /x.json'),
+    20: (1, '/Users/x/.local/bin/zellij --server ' + ZS + 'kvant-lab 19'),
+    21: (20, '/bin/zsh -l'),
+    22: (21, 'claude -n kvant-lab'),
+    30: (1, '/Applications/cmux.app/Contents/MacOS/cmux'),
+    31: (30, '/opt/homebrew/bin/claude'),
+    40: (1, 'zellij --server /var/folders/ab/T/zellij-501/contract_version_1/чужое'),
+    41: (40, 'claude'),
+}
 
 
 class Encode(unittest.TestCase):
@@ -174,8 +188,61 @@ class OpenSession(unittest.TestCase):
         self.assertEqual(c.open_action('x', live, 'attach'), 'attach:x')
 
     def test_session_open_in_another_terminal_is_not_reopened(self):
-        live = [{'sessionId': 'x', 'id': None, 'kind': 'interactive', 'pid': 3280, 'blocked': False}]
-        self.assertEqual(c.open_action('x', live), 'busy:x')
+        live = [{'sessionId': 'x', 'id': None, 'kind': 'interactive', 'pid': 31, 'blocked': False}]
+        with mock.patch.object(c, 'procs', return_value=PROCS):
+            self.assertEqual(c.open_action('x', live), 'busy:x')
+
+    def test_session_in_zellij_window_is_attached(self):
+        # окно из пульта («+ Окно»), `cz` или самой панели: Claude — потомок сервера zellij
+        live = [{'sessionId': 'x', 'id': None, 'kind': 'interactive', 'pid': 11, 'blocked': False}]
+        with mock.patch.object(c, 'procs', return_value=PROCS):
+            self.assertEqual(c.open_action('x', live), 'zj:autovoronka · prod')
+
+    def test_windows_marked_once_and_open_action_uses_mark(self):
+        live = {'/a': [{'sessionId': 'x', 'kind': 'interactive', 'pid': 11}, {'sessionId': 'y', 'kind': 'interactive', 'pid': 31}],
+                '/b': [{'sessionId': 'z', 'kind': 'background', 'id': 'z1', 'pid': 22}]}
+        c.mark_windows(live, PROCS)
+        self.assertEqual([s.get('zellij') for s in live['/a']], ['autovoronka · prod', ''])
+        self.assertNotIn('zellij', live['/b'][0])                         # фоновой окно не нужно: у неё claude attach
+        with mock.patch.object(c, 'procs', side_effect=AssertionError('ps второй раз')):
+            self.assertEqual(c.open_action('x', live['/a']), 'zj:autovoronka · prod')
+            self.assertEqual(c.open_action('y', live['/a']), 'busy:y')
+
+    def test_add_stats_marks_windows_of_live_sessions(self):
+        import json
+        agents = [{'cwd': '/a', 'sessionId': 'x', 'kind': 'interactive', 'pid': 11, 'name': 'n', 'status': 'idle'}]
+        out = mock.Mock(stdout=json.dumps(agents))
+        with mock.patch.object(c.subprocess, 'run', return_value=out), mock.patch.object(c, 'procs', return_value=PROCS):
+            rows = c.add_stats([c.Row('/a', 2, 'a')])
+        self.assertEqual(rows[0].live[0]['zellij'], 'autovoronka · prod')
+
+    def test_zellij_window_found_by_process_parents(self):
+        self.assertEqual(c.zellij_of(11, PROCS), 'autovoronka · prod')
+        self.assertEqual(c.zellij_of(22, PROCS), 'kvant-lab 19')      # в окне сначала оболочка, в ней claude
+        self.assertEqual(c.zellij_of(31, PROCS), '')                  # обычный терминал
+        self.assertEqual(c.zellij_of(41, PROCS), '')                  # zellij с другой папкой сокетов: attach её не найдёт
+        self.assertEqual(c.zellij_of(None, PROCS), '')
+        self.assertEqual(c.zellij_of(999, PROCS), '')
+
+    def test_launch_zj_attaches_to_window_without_new_claude(self):
+        import contextlib, io
+        err = io.StringIO()
+        env = {k: v for k, v in os.environ.items() if k != 'ZELLIJ'}
+        with mock.patch.dict(os.environ, dict(env, C_DRY='1'), clear=True), \
+                mock.patch.object(c, 'ZELLIJ', sys.executable), contextlib.redirect_stderr(err):
+            c.launch(c.Row(tempfile.mkdtemp(), 2, 'p'), 'zj:autovoronka · prod')
+        self.assertIn('zellij attach', err.getvalue())
+        self.assertIn('autovoronka · prod', err.getvalue())
+        self.assertNotIn('claude -', err.getvalue())
+
+    def test_launch_zj_inside_zellij_only_hints(self):
+        import contextlib, io
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {'C_DRY': '1', 'ZELLIJ': '0'}), \
+                mock.patch.object(c, 'ZELLIJ', sys.executable), contextlib.redirect_stderr(err):
+            c.launch(c.Row(tempfile.mkdtemp(), 2, 'p'), 'zj:kvant-lab 19')
+        self.assertIn('cz "kvant-lab 19"', err.getvalue())
+        self.assertNotIn('zellij attach', err.getvalue())
 
     def test_launch_busy_does_not_start_claude(self):
         import contextlib, io

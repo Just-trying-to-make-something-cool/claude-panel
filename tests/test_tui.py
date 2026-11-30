@@ -228,6 +228,29 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(any('другом терминале' in str(n.message) for n in app._notifications))
         self.assertIsNone(app.return_value)
 
+    async def test_session_in_zellij_window_attaches_to_window(self):
+        from unittest import mock
+        self.w.row('kvant-lab').live = [{'sessionId': self.w.leads, 'kind': 'interactive', 'pid': 11, 'blocked': False}]
+        zs = f'/tmp/zellij-{os.getuid()}/contract_version_1/'
+        procs = {10: (1, 'zellij --server ' + zs + 'kvant-finance'), 11: (10, 'claude -n kvant-finance')}
+        app = c_tui.Pult(self.w.rows)
+        with mock.patch.object(c, 'procs', return_value=procs):
+            async with app.run_test() as pilot:
+                await sessions(app, pilot)
+                await pilot.press('enter')
+        self.assertEqual(app.return_value[1], 'zj:kvant-finance')
+
+    async def test_detail_says_enter_attaches_to_window(self):
+        self.w.row('kvant-lab').live = [{'sessionId': self.w.leads, 'kind': 'interactive', 'pid': 11,
+                                         'zellij': 'kvant-lab 19', 'blocked': False}]
+        app = c_tui.Pult(self.w.rows)
+        async with app.run_test() as pilot:
+            await sessions(app, pilot)
+            await pilot.pause()
+            text = c_tui.plain(app.query_one('#detail').content)
+            self.assertIn('kvant-lab 19', text)
+            self.assertNotIn('переключитесь', text)
+
     async def test_session_live_under_other_folder_is_still_busy(self):
         # claude agents группирует по cwd агента: сессия из KVANT LAB может числиться в takt
         self.w.row('takt').live = [{'sessionId': self.w.leads, 'kind': 'interactive', 'blocked': False}]
