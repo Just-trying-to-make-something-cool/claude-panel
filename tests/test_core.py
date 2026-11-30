@@ -177,6 +177,20 @@ class OpenSession(unittest.TestCase):
         live = [{'sessionId': 'x', 'id': None, 'kind': 'interactive', 'pid': 3280, 'blocked': False}]
         self.assertEqual(c.open_action('x', live), 'busy:x')
 
+    def test_orphan_in_zellij_is_reattached(self):
+        live = [{'sessionId': 'x', 'id': None, 'kind': 'interactive', 'pid': 3280, 'blocked': False}]
+        real, zenv = c.zellij_of, os.environ.pop('ZELLIJ', None)
+        c.zellij_of = lambda pid: 'mentor 3' if pid == 3280 else ''
+        try:
+            self.assertEqual(c.open_action('x', live), 'zj:mentor 3')
+            os.environ['ZELLIJ'] = '0'          # изнутри zellij вложенный attach не делаем
+            self.assertEqual(c.open_action('x', live), 'busy:x')
+        finally:
+            c.zellij_of = real
+            os.environ.pop('ZELLIJ', None)
+            if zenv is not None:
+                os.environ['ZELLIJ'] = zenv
+
     def test_launch_busy_does_not_start_claude(self):
         import contextlib, io
         err = io.StringIO()

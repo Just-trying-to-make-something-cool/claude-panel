@@ -169,8 +169,37 @@ def open_action(sid, live, kind='session'):
     if s and s.get('kind') == 'background' and s.get('id'):
         return f'bg:{s["id"]}'
     if s and s.get('kind') == 'interactive':
+        z = zellij_of(s.get('pid'))
+        if z and not os.environ.get('ZELLIJ'):   # окно умерло, а сессия жива в zellij: подключить его заново
+            return f'zj:{z}'
         return f'busy:{sid}'
     return f'{kind}:{sid}'
+
+
+ZSERVER = re.compile(r'zellij --server \S*/contract_version_\d+/(.+)$')
+
+
+def zellij_of(pid):
+    """Имя сессии zellij, внутри которой идёт процесс pid, или ''. Так Claude, запущенный панелью,
+    переживает закрытый Terminal (30.11: упал Terminal, сессии остались без окон, панель писала
+    «уже открыта» и не пускала). Смотрим родителей до четырёх уровней вверх."""
+    if not pid:
+        return ''
+    try:
+        for _ in range(4):
+            out = subprocess.run(['ps', '-o', 'ppid=', '-p', str(pid)], capture_output=True, text=True,
+                                 timeout=3).stdout.strip()
+            if not out or out in ('0', '1'):
+                return ''
+            pid = int(out)
+            cmd = subprocess.run(['ps', '-o', 'command=', '-p', str(pid)], capture_output=True, text=True,
+                                 timeout=3).stdout.strip()
+            m = ZSERVER.search(cmd)
+            if m:
+                return m.group(1)
+    except Exception:
+        pass
+    return ''
 
 
 def add_stats(rows):
@@ -796,6 +825,11 @@ def launch(row, action, name=''):
     elif action.startswith('busy:'):
         print('Эта сессия уже открыта в другом терминале — переключитесь туда.', file=sys.stderr)
         return
+    elif action.startswith('zj:'):
+        print(f'{DIM}→ окно сессии zellij «{action[3:]}»{RST}', file=sys.stderr)
+        if os.environ.get('C_DRY'):
+            return
+        os.execve(ZELLIJ, [ZELLIJ, 'attach', action[3:]], dict(os.environ, ZELLIJ_SOCKET_DIR=f'/tmp/zellij-{os.getuid()}'))
     elif action.startswith('bg:'):
         args = ['claude', 'attach', action[3:]]
     elif action.startswith(('attach:', 'session:')):
