@@ -22,6 +22,7 @@ ROOT = os.environ.get('C_ROOT', H + '/claude')
 PROJECTS = H + '/.claude/projects'
 ZELLIJ = os.environ.get('C_ZELLIJ', H + '/.local/bin/zellij')
 ZDIR = H + '/.cache/claude-panel'   # описания окон zellij на время запуска
+ZSOCK = f'/tmp/zellij-{os.getuid()}'   # папка сокетов zellij: здесь окна открывают и ищут пульт, `cz` и панель
 SKIP = {'archive', 'node_modules'}
 AGENT_WT = re.compile(r'^agent-[0-9a-f]{12,}$')   # служебные копии субагентов
 
@@ -158,15 +159,59 @@ def group_live(agents, blocked=()):
     return out
 
 
+def procs():
+    """{pid: (ppid, команда)} всех процессов — по нему ищем окно zellij живой сессии."""
+    try:
+        out = subprocess.run(['ps', '-axo', 'pid=,ppid=,command='], capture_output=True, text=True, timeout=5).stdout
+    except Exception:
+        return {}
+    table = {}
+    for line in out.splitlines():
+        p = line.split(None, 2)
+        if len(p) == 3 and p[0].isdigit() and p[1].isdigit():
+            table[int(p[0])] = (int(p[1]), p[2])
+    return table
+
+
+def zellij_of(pid, table=None):
+    """Имя окна zellij, в котором работает процесс pid, или ''. Claude в окне — потомок
+    `zellij --server <ZSOCK>/<версия>/<имя>`: так окна открывают пульт («+ Окно»), `cz` и сама панель.
+    Окна с другой папкой сокетов не считаем: `zellij attach` с нашей папкой их не найдёт."""
+    if not pid:
+        return ''
+    table = procs() if table is None else table
+    cur = int(pid)
+    for _ in range(4):   # claude бывает запущен через оболочку внутри окна
+        cur = table.get(cur, (0, ''))[0]
+        if cur <= 1:
+            return ''
+        m = re.search(r'zellij --server (/\S*)/([^/]+)$', table.get(cur, (0, ''))[1])
+        if m:
+            return m.group(2) if (m.group(1) + '/').startswith(ZSOCK + '/') else ''
+    return ''
+
+
 def open_action(sid, live, kind='session'):
-    """Как открыть сессию: живую фоновую — `claude attach <id>`; открытую в другом терминале — никак
-    (`busy:`): `claude -r` запустил бы второй процесс той же сессии; остальные — `claude -r`."""
+    """Как открыть сессию: живую фоновую — `claude attach <id>`; идущую в окне zellij (пульт, `cz`, панель) —
+    подключиться к окну (`zj:`); открытую в другом терминале — никак (`busy:`): `claude -r` запустил бы
+    второй процесс той же сессии; остальные — `claude -r`."""
     s = next((s for s in live if s.get('sessionId') == sid), None)
     if s and s.get('kind') == 'background' and s.get('id'):
         return f'bg:{s["id"]}'
     if s and s.get('kind') == 'interactive':
-        return f'busy:{sid}'
+        z = s['zellij'] if 'zellij' in s else zellij_of(s.get('pid'))
+        return f'zj:{z}' if z else f'busy:{sid}'
     return f'{kind}:{sid}'
+
+
+def mark_windows(live, table=None):
+    """Каждой живой интерактивной сессии — имя её окна zellij в поле zellij ('' — обычный терминал).
+    Один ps на всё окно панели: карточка сессии перерисовывается на каждое движение по списку."""
+    table = procs() if table is None else table
+    for ss in live.values():
+        for s in ss:
+            if s.get('kind') == 'interactive':
+                s['zellij'] = zellij_of(s.get('pid'), table)
 
 
 def add_stats(rows):
@@ -186,6 +231,7 @@ def add_stats(rows):
         except Exception:
             pass
     live = group_live(agents, blocked)
+    mark_windows(live)
     for r in rows:
         stamps = [m for m in map(_mtime, glob.glob(os.path.join(PROJECTS, encode(r.path), '*.jsonl'))) if m]
         r.sessions = len(stamps)
@@ -742,6 +788,8 @@ def launch(row, action, name=''):
     elif action.startswith('busy:'):
         print('Эта сессия уже открыта в другом терминале — переключитесь туда.', file=sys.stderr)
         return
+    elif action.startswith('zj:'):
+        return attach_window(action[3:])
     elif action.startswith('bg:'):
         args = ['claude', 'attach', action[3:]]
     elif action.startswith(('attach:', 'session:')):
@@ -758,11 +806,28 @@ def launch(row, action, name=''):
     os.execvp('claude', args)
 
 
+def attach_window(name):
+    """Подключиться к окну zellij, где эта сессия уже идёт. Окно чужое (его мог открыть пульт), поэтому
+    при выходе его не закрываем: Ctrl+G, Ctrl+O, d или закрытый Terminal — Claude работает дальше."""
+    if not os.access(ZELLIJ, os.X_OK):
+        print(f'Эта сессия идёт в окне zellij «{name}», а zellij не найден в {ZELLIJ}.', file=sys.stderr)
+        return
+    if os.environ.get('ZELLIJ'):
+        print(f'Эта сессия идёт в окне zellij «{name}», а вы уже внутри zellij. '
+              f'Отсоединитесь (Ctrl+G, Ctrl+O, d) и наберите: cz "{name}"', file=sys.stderr)
+        return
+    print(f'{DIM}→ окно «{name}»: zellij attach. Выйти, не останавливая Claude: Ctrl+G, затем Ctrl+O, d{RST}',
+          file=sys.stderr)
+    if os.environ.get('C_DRY'):
+        return
+    os.execve(ZELLIJ, [ZELLIJ, 'attach', name], dict(os.environ, ZELLIJ_SOCKET_DIR=ZSOCK))
+
+
 def in_zellij(row, args):
     """Claude в окне zellij: в такое окно может печатать пульт агентов с телефона (agentic-os, вкладка «Окна»).
     Снаружи всё как раньше: /exit закрывает окно, закрытый Terminal завершает Claude. Сам zellij на закрытие
     окна (SIGHUP) оставляет сессию в фоне — её закрываем здесь. C_PLAIN=1 c — запуск без zellij."""
-    env = dict(os.environ, ZELLIJ_SOCKET_DIR=f'/tmp/zellij-{os.getuid()}')   # там окна ищет пульт
+    env = dict(os.environ, ZELLIJ_SOCKET_DIR=ZSOCK)   # там окна ищет пульт
     base = re.sub(r'[\x00-\x1f/\\"|]', ' ', session_name(row, '')).strip()[:24] or 'claude'  # сокет macOS ≤ 104 байт
     try:
         have = set(subprocess.run([ZELLIJ, 'list-sessions', '-s', '-n'], env=env, capture_output=True,

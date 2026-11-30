@@ -177,6 +177,8 @@ def detail_view(item, d):
         add('последний запрос', _line(last_user, 300))
     if live and live.get('blocked'):
         add('сейчас', 'ждёт вашего ответа', ATTN)
+    elif live and live.get('kind') == 'interactive' and live.get('zellij'):
+        add('сейчас', f'идёт в окне zellij «{live["zellij"]}» — Enter подключит к нему')
     elif live and live.get('kind') == 'interactive':
         add('сейчас', 'открыта в другом терминале — переключитесь туда')
     elif live and live_word(live) == 'идёт':
