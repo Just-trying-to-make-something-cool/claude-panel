@@ -205,6 +205,30 @@ class Folder(unittest.TestCase):
         self.assertEqual([os.path.basename(f) for f in files], ['new.jsonl', 'mid.jsonl'])
 
 
+class SessionInfo(unittest.TestCase):
+    """Пульт агентов показывает сессии папки по session_info: (id, подпись, когда)."""
+    def test_names_and_order(self):
+        projects = tempfile.mkdtemp()
+        folder = os.path.join(projects, c.encode('/Users/x/claude/kvant-lab/kp'))
+        os.makedirs(folder)
+        old = write([user('Сделай КП для OVVA\nподробно')], folder, 'old')
+        new = write([{'type': 'custom-title', 'customTitle': 'kp · правки'}, user('поправь цену')], folder, 'new')
+        os.utime(old, (1000, 1000))
+        info = c.session_info('/Users/x/claude/kvant-lab/kp', projects=projects)
+        self.assertEqual([(i, n) for i, n, _ in info], [('new', 'kp · правки'), ('old', 'Сделай КП для OVVA')])
+        self.assertEqual(info[0][2], 'сегодня')
+        self.assertEqual(len(c.session_info('/Users/x/claude/kvant-lab/kp', 1, projects=projects)), 1)
+
+    def test_continuation_named_by_last_prompt_and_empty_unnamed(self):
+        projects = tempfile.mkdtemp()
+        folder = os.path.join(projects, c.encode('/Users/x/claude/work'))
+        os.makedirs(folder)
+        write([user('This session is being continued from a previous conversation'), user('доделай отчёт')], folder, 'cont')
+        info = c.session_info('/Users/x/claude/work', projects=projects)
+        self.assertEqual(info[0][1], 'доделай отчёт')
+        write([answer('без вопроса')], folder, 'empty')
+        self.assertIn('без имени', [n for _, n, _ in c.session_info('/Users/x/claude/work', projects=projects)])
+
 class When(unittest.TestCase):
     def test_today_yesterday_and_date(self):
         now = time.mktime((2026, 10, 25, 12, 0, 0, 0, 0, -1))

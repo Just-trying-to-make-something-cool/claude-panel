@@ -216,6 +216,22 @@ class OpenSession(unittest.TestCase):
             rows = c.add_stats([c.Row('/a', 2, 'a')])
         self.assertEqual(rows[0].live[0]['zellij'], 'autovoronka · prod')
 
+    def test_add_stats_waits_for_slow_agents(self):
+        # claude agents --json отвечает за 5–8 с (замер 07.12): при 8 с ожидания живые сессии пропадали без ошибки
+        out = mock.Mock(stdout='[]')
+        with mock.patch.object(c.subprocess, 'run', return_value=out) as run, mock.patch.object(c, 'procs', return_value=PROCS):
+            c.add_stats([c.Row('/a', 2, 'a')])
+        self.assertEqual(run.call_args.kwargs['timeout'], c.AGENTS_TIMEOUT)
+        self.assertEqual(c.AGENTS_TIMEOUT, 20)
+
+    def test_title_of_takes_heading_of_claude_md(self):
+        d = tempfile.mkdtemp()
+        self.assertEqual(c.title_of(d, 'Клиенты'), 'Клиенты')
+        self.assertEqual(c.title_of(d), os.path.basename(d))
+        with open(os.path.join(d, 'CLAUDE.md'), 'w', encoding='utf-8') as fh:
+            fh.write('Вступление\n# Студия KVANT LAB\n## Раздел\n')
+        self.assertEqual(c.title_of(d, 'x'), 'Студия KVANT LAB')
+
     def test_zellij_window_found_by_process_parents(self):
         self.assertEqual(c.zellij_of(11, PROCS), 'autovoronka · prod')
         self.assertEqual(c.zellij_of(22, PROCS), 'kvant-lab 19')      # в окне сначала оболочка, в ней claude
