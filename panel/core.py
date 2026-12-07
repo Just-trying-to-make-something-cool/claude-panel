@@ -230,10 +230,14 @@ def mark_windows(live, table=None):
                 s['zellij'] = zellij_of(s.get('pid'), table)
 
 
+AGENTS_TIMEOUT = 20   # claude agents --json отвечает за 5–8 с (07.12); на 8 с живые пропадали без ошибки
+
+
 def add_stats(rows):
     agents = []
     try:
-        out = subprocess.run(['claude', 'agents', '--json'], capture_output=True, text=True, timeout=8).stdout
+        out = subprocess.run(['claude', 'agents', '--json'], capture_output=True, text=True,
+                             timeout=AGENTS_TIMEOUT).stdout
         agents = json.loads(out or '[]')
     except Exception:
         pass
@@ -254,6 +258,32 @@ def add_stats(rows):
         r.last = max(stamps, default=0.0)
         r.live = live.get(r.path, [])
     return rows
+
+
+def title_of(dirpath, fallback=''):
+    """Заголовок `# …` из CLAUDE.md папки, иначе fallback или имя папки (имена разделов в пульте агентов)."""
+    try:
+        with open(os.path.join(dirpath, 'CLAUDE.md'), encoding='utf-8', errors='ignore') as fh:
+            for line in fh:
+                if line.startswith('# '):
+                    return line[2:].strip()
+    except OSError:
+        pass
+    return fallback or os.path.basename(dirpath.rstrip('/'))
+
+
+def session_info(path, n=6, projects=None):
+    """[(id, подпись, когда)] последних n сессий папки для пульта агентов: имя сессии, иначе первый запрос
+    (у продолжения после предела контекста — последний), иначе «без имени»."""
+    out = []
+    for f in folder_sessions(path, n, projects):
+        try:
+            b = session_brief(f)
+        except OSError:
+            continue
+        first = b['last_user'] if b['first'] == CONTINUED else b['first']
+        out.append((b['id'], b['title'] or _cut(_line1(first), 90) or 'без имени', _ago(b['last'])))
+    return out
 
 
 def session_names(path, n=6):
